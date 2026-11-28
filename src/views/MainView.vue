@@ -29,8 +29,8 @@ const normMinutes = computed(() => {
 
 const hoursPerLevel = computed(() => Math.max(2, Math.round(normMinutes.value / 60)))
 
-const daysEarned = computed(() => Math.floor(totalMinutes.value / normMinutes.value))
-const restInLevel = computed(() => totalMinutes.value - daysEarned.value * normMinutes.value)
+const daysEarned = computed(() => Math.floor(shownMinutes.value / normMinutes.value))
+const restInLevel = computed(() => shownMinutes.value - daysEarned.value * normMinutes.value)
 const fillPct = computed(() => Math.min(100, (restInLevel.value / normMinutes.value) * 100))
 
 // палитра уровней: синий → бирюзовый → зелёный → лаймовый → янтарный → оранжевый → розовый
@@ -169,6 +169,8 @@ const formatDateForInput = (d: Date) => {
 const periodStart = ref<string>(formatDateForInput(startDefault))
 const periodEnd = ref<string>(formatDateForInput(endDefault))
 const totalMinutes = ref(0)
+// то, что реально видно на экране: число и полоска считаются от него
+const shownMinutes = ref(0)
 const totalHours = ref(0)
 const totalMinLeft = ref(0)
 const totalDays = ref(0)
@@ -268,7 +270,7 @@ const fmtDelta = (minutes: number) => {
 }
 
 const setShownTotal = (mins: number) => {
-  totalMinutes.value = mins
+  shownMinutes.value = mins
   totalHours.value = Math.floor(mins / 60)
   totalMinLeft.value = mins % 60
 }
@@ -566,9 +568,10 @@ const finishRecordFx = async (delta: number, fromTotal: number, toTotal: number)
   const crossed = daysAfter > daysBefore
 
   if (!effectBusy.value) {
+    // эффект не запускался (уменьшенное движение) — ставим значения без прокрутки
     showBarDelta(delta)
     if (crossed) void runLevelUpFx(daysAfter)
-    await tweenTotal(fromTotal, toTotal, ms(460))
+    setShownTotal(toTotal)
     return
   }
 
@@ -1116,9 +1119,9 @@ const loadPeriodOvertime = async () => {
   try {
     const res = await getPeriodOvertime(periodStart.value, periodEnd.value)
     totalMinutes.value = res.totalMinutes
-    totalHours.value = res.totalHours
-    totalMinLeft.value = res.totalMinLeft
     totalDays.value = res.totalDays
+    // во время анимации фиксации экран не дёргаем: число и полоску дорисует эффект
+    if (!effectBusy.value) setShownTotal(res.totalMinutes)
   } catch (e: any) {
     error.value = e.message || 'Не удалось загрузить данные'
   }
@@ -1963,7 +1966,8 @@ onMounted(async () => {
     0 0 18px rgba(37, 99, 235, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.6),
     inset 0 -8px 12px rgba(4, 20, 60, 0.14);
-  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), background 0.4s ease;
+  /* ширину двигает общий твин числа — отдельный transition её только «дёргал» */
+  transition: background 0.4s ease;
 }
 
 .level-gloss {
