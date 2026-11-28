@@ -589,11 +589,14 @@ const finishRecordFx = async (delta: number, fromTotal: number, toTotal: number)
     const negative = delta < 0
 
     if (btnRect && barRect) {
-      // «таблетка» летит к краю заполнения полоски и там растворяется
+      // «таблетка» летит к краю заполнения полоски и там растворяется —
+      // только в полной анимации, в простой её нет
       const edgeX = barRect.left + barRect.width * Math.min(1, Math.max(0.04, fillPct.value / 100))
       const target = { left: edgeX - 30, top: barRect.top, width: 60, height: barRect.height } as DOMRect
 
-      void flyPill(fmtDelta(delta), btnRect, target, negative, ms(680))
+      if (fxVariant === 'full') {
+        void flyPill(fmtDelta(delta), btnRect, target, negative, ms(680))
+      }
       window.setTimeout(() => {
         spawnRing(edgeX, barRect.top + barRect.height / 2, 20, negative)
       }, ms(520))
