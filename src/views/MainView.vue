@@ -125,6 +125,7 @@ const runLevelUpFx = async (daysAfter: number) => {
   levelUpFlash.value = true
   levelUpBadge.value = '+1 день'
   playLevelUp()
+  buzz([0, 55, 45, 95])
 
   const bar = levelBarEl.value?.getBoundingClientRect()
   if (bar) {
@@ -502,6 +503,7 @@ const startRecordFx = () => {
   effectBusy.value = true
   fxStartedAt = Date.now()
   playTick()
+  buzz(15)
 
   const cx = rect.left + rect.width / 2
   const cy = rect.top + rect.height / 2
@@ -844,17 +846,14 @@ const rowStyle = (minutes: number) => {
 const changesOpen = ref(false)
 const changelog = [
   {
-    version: 'v1.6.1',
-    date: '28 ноября 2026',
+    version: 'v1.6.2',
+    date: '1 декабря 2026',
     items: [
-      'Полоска «Дополнительные дни» с делением по часам',
-      'Настройка «Норма рабочего времени» — 1–24 часа',
-      'Крупная плашка «+1 день» при закрытии уровня',
-      'Прибавка показывается в полоске, число не сдвигается',
-      'Звук при начислении нового дня',
-      'Главный экран обновляется после закрытия отчёта',
-      'Блок «Как добавить на домашний экран» перенесён в настройки',
-      'Период, время и норма — свои у каждого аккаунта',
+      'Норма рабочего времени с шагом 0,2 часа (7,2 ч)',
+      'Вибрация при фиксации и при новом дне, тумблер в настройках',
+      'Подсказка, если окно печати не открылось',
+      'Проверка новой версии при запуске и раз в 5 минут',
+      'Печать запускается с небольшой задержкой — надёжнее на iOS',
     ],
   },
   {
@@ -946,9 +945,9 @@ const changelog = [
   },
 ]
 
-const version = 'v1.6.1'
+const version = 'v1.6.2'
 // дата выпуска версии — меняется вручную при выпуске, а не каждый день
-const releaseDate = '28 ноября 2026'
+const releaseDate = '1 декабря 2026'
 const brandIcon = `${import.meta.env.BASE_URL}icon.svg`
 
 const error = ref('')
@@ -1005,8 +1004,82 @@ const formatDuration = (minutes: number) => {
   return `${h}:${String(m).padStart(2, '0')}`
 }
 
+// Печать: на телефонах window.print() может ничего не сделать
+// (iOS в режиме «с домашнего экрана» печатать не умеет), поэтому ловим это
+const printHelpOpen = ref(false)
+
+
 const printModal = () => {
-  (window as any).print()
+  let opened = false
+  const onBefore = () => { opened = true }
+  window.addEventListener('beforeprint', onBefore)
+
+  // небольшая пауза: на iOS print() из обработчика клика иногда теряется
+  window.setTimeout(() => {
+    try {
+      ;(window as any).print()
+    } catch {
+      printHelpOpen.value = true
+    }
+  }, 60)
+
+  window.setTimeout(() => {
+    window.removeEventListener('beforeprint', onBefore)
+    if (!opened) printHelpOpen.value = true
+  }, 1700)
+}
+
+const copyLink = async () => {
+  try {
+    await navigator.clipboard.writeText(location.href)
+    showToast('Ссылка скопирована — откройте её в Safari')
+  } catch {
+    showToast('Скопируйте адрес из строки браузера')
+  }
+}
+
+// ── Вибрация ───────────────────────────────────────────
+const vibrateOn = ref(localStorage.getItem('nntime_vibration') !== 'off')
+
+const buzz = (pattern: number | number[]) => {
+  if (!vibrateOn.value) return
+  try {
+    navigator.vibrate?.(pattern)
+  } catch {
+    /* вибрации нет — не страшно */
+  }
+}
+
+// ── Проверка новой версии ──────────────────────────────
+const updateReady = ref(false)
+
+const bundleOf = (text: string) => {
+  const m = text.match(/assets\/(index-[A-Za-z0-9_-]+\.js)/)
+  return m ? m[1] : ''
+}
+
+const currentBundle = () => {
+  const el = document.querySelector('script[src*="/assets/index-"]') as HTMLScriptElement | null
+  return el ? bundleOf(el.src) : ''
+}
+
+const checkVersion = async () => {
+  try {
+    const base = import.meta.env.BASE_URL || '/'
+    const res = await fetch(`${base}index.html?t=${Date.now()}`, { cache: 'no-store' })
+    if (!res.ok) return
+    const live = bundleOf(await res.text())
+    const mine = currentBundle()
+    if (live && mine && live !== mine) updateReady.value = true
+  } catch {
+    /* нет сети — молчим */
+  }
+}
+
+const reloadApp = () => {
+  const url = new URL(location.href)
+  url.searchParams.set('u', String(Date.now()))
+  location.replace(url.toString())
 }
 
 // ── Экспорт отчёта: CSV и «Поделиться» ─────────────────
@@ -1367,11 +1440,25 @@ onMounted(async () => {
   await loadSettings()
   await loadPeriodOvertime()
   await loadWorkLogs()
+
+  // проверяем, не вышла ли новая версия
+  void checkVersion()
+  window.setInterval(() => { void checkVersion() }, 5 * 60 * 1000)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void checkVersion()
+  })
 })
 </script>
 
 <template>
   <div class="screen main">
+    <!-- Новая версия -->
+    <div v-if="updateReady" class="update-banner">
+      <span class="update-text">Доступна новая версия</span>
+      <button class="update-btn" @click="reloadApp" title="Перезагрузить приложение с новой версией">Обновить</button>
+      <button class="update-later" @click="updateReady = false" title="Скрыть до следующего запуска">Позже</button>
+    </div>
+
     <!-- App brand -->
     <div class="app-header">
       <img class="app-logo" :src="brandIcon" alt="" width="26" height="26" />
@@ -1475,6 +1562,29 @@ onMounted(async () => {
           <line x1="12" y1="8" x2="12" y2="8"/>
         </svg>
       </button>
+    </div>
+
+    <!-- Печать недоступна на устройстве -->
+    <div v-if="printHelpOpen" class="changes-modal" @click.self="printHelpOpen = false">
+      <div class="changes-modal-content print-help">
+        <div class="changes-modal-header">
+          <h3>Печать с телефона</h3>
+          <button class="close-btn" @click="printHelpOpen = false" title="Закрыть">✕</button>
+        </div>
+        <p class="print-help-text">
+          Окно печати не открылось. На iPhone в приложении с домашнего экрана печать может не запускаться —
+          на новых версиях iOS это известная особенность. Откройте сайт в <b>Safari</b> и нажмите «Печать» там.
+        </p>
+        <p class="print-help-text">
+          Если печать не открылась и в браузере, сохраните отчёт в CSV — файл открывается в Excel,
+          Google Таблицах и Numbers.
+        </p>
+        <div class="print-help-actions">
+          <button class="print-action-btn" @click="copyLink" title="Скопировать адрес приложения">Скопировать ссылку</button>
+          <button class="export-action-btn" @click="printHelpOpen = false; startExport('csv')" title="Скачать отчёт в CSV">Скачать CSV</button>
+          <button class="close-action-btn" @click="printHelpOpen = false" title="Закрыть">Закрыть</button>
+        </div>
+      </div>
     </div>
 
     <!-- Changes modal -->
@@ -2159,6 +2269,60 @@ onMounted(async () => {
   .level-bar-flash .level-fill { animation: none; }
   .level-bar-flash::after { animation: none; opacity: 0; }
   .level-up-big { animation: none; }
+}
+
+
+/* баннер новой версии */
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.update-text { flex: 1; }
+
+.update-btn {
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.update-later {
+  border: none;
+  background: none;
+  color: #64748b;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 6px 4px;
+}
+
+/* диалог печати */
+.print-help { max-width: 420px; }
+
+.print-help-text {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #4b5563;
+}
+
+.print-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .sound-toggle {

@@ -22,6 +22,13 @@ const normHours = ref(8)
 const soundOn = ref(localStorage.getItem('nntime_sound') !== 'off')
 // по умолчанию полная анимация включена
 const fullAnimation = ref(localStorage.getItem('nntime_animation') !== 'auto')
+const vibrationOn = ref(localStorage.getItem('nntime_vibration') !== 'off')
+
+const toggleVibration = () => {
+  vibrationOn.value = !vibrationOn.value
+  localStorage.setItem('nntime_vibration', vibrationOn.value ? 'on' : 'off')
+  if (vibrationOn.value) navigator.vibrate?.(20)
+}
 
 const toggleSound = () => {
   soundOn.value = !soundOn.value
@@ -75,7 +82,8 @@ const loadSettings = async () => {
     hour.value = data?.end_of_shift_hour ?? 18
     minute.value = data?.end_of_shift_minute ?? 0
     askNote.value = !!(data as any)?.ask_note_on_record
-    normHours.value = Math.round(((data as any)?.shift_norm_minutes ?? 480) / 30) / 2
+    // норма хранится в минутах; на слайдере — с шагом 12 минут (0,2 часа)
+    normHours.value = Math.round(((data as any)?.shift_norm_minutes ?? 480) / 12) / 5
   } catch (e: any) {
     error.value = e.message || 'Не удалось загрузить настройки'
   } finally {
@@ -172,7 +180,7 @@ onMounted(loadSettings)
             v-model.number="normHours"
             min="1"
             max="24"
-            step="0.5"
+            step="0.2"
             title="Норма рабочего времени за день: сколько часов переработки считается одним дополнительным днём"
           />
           <span class="norm-value">{{ normLabel }}</span>
@@ -218,13 +226,28 @@ onMounted(loadSettings)
         <div class="toggle-row">
           <div class="toggle-text">
             <span class="toggle-title">Звук при фиксации</span>
-            <span class="toggle-hint">Короткий «тик» в момент записи</span>
+            <span class="toggle-hint">Короткий «тик» в момент записи и фанфара при новом дне</span>
           </div>
           <button
             class="switch"
             :class="{ 'switch-on': soundOn }"
             @click="toggleSound"
             :title="soundOn ? 'Выключить звук' : 'Включить звук'"
+          ><span class="knob"></span></button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="toggle-row">
+          <div class="toggle-text">
+            <span class="toggle-title">Вибрация</span>
+            <span class="toggle-hint">Короткий отклик при нажатии и при новом дне (на iPhone не поддерживается)</span>
+          </div>
+          <button
+            class="switch"
+            :class="{ 'switch-on': vibrationOn }"
+            @click="toggleVibration"
+            :title="vibrationOn ? 'Выключить вибрацию' : 'Включить вибрацию'"
           ><span class="knob"></span></button>
         </div>
       </section>
