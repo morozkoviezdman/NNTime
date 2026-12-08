@@ -23,6 +23,13 @@ const soundOn = ref(localStorage.getItem('nntime_sound') !== 'off')
 // по умолчанию полная анимация включена
 const fullAnimation = ref(localStorage.getItem('nntime_animation') !== 'auto')
 const vibrationOn = ref(localStorage.getItem('nntime_vibration') !== 'off')
+// по умолчанию выключено
+const missedOn = ref(localStorage.getItem('nntime_missed') === 'on')
+
+const toggleMissed = () => {
+  missedOn.value = !missedOn.value
+  localStorage.setItem('nntime_missed', missedOn.value ? 'on' : 'off')
+}
 
 const toggleVibration = () => {
   vibrationOn.value = !vibrationOn.value
@@ -233,6 +240,21 @@ onMounted(loadSettings)
             :class="{ 'switch-on': soundOn }"
             @click="toggleSound"
             :title="soundOn ? 'Выключить звук' : 'Включить звук'"
+          ><span class="knob"></span></button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="toggle-row">
+          <div class="toggle-text">
+            <span class="toggle-title">Пропущенные дни</span>
+            <span class="toggle-hint">На главном экране показывать плашку, если за прошлые дни нет записи</span>
+          </div>
+          <button
+            class="switch"
+            :class="{ 'switch-on': missedOn }"
+            @click="toggleMissed"
+            :title="missedOn ? 'Скрыть плашку о пропущенных днях' : 'Показывать плашку о пропущенных днях'"
           ><span class="knob"></span></button>
         </div>
 

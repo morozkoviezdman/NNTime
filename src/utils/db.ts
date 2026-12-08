@@ -68,6 +68,33 @@ export async function getWorkLogByDate(date: string) {
 }
 
 /** Записать конец смены (создать новую запись). */
+/** Записать/перезаписать запись за конкретную дату (ручной ввод задним числом). */
+export async function upsertWorkLogForDate(
+  dateISO: string,
+  pressTime: Date,
+  overtimeMinutes: number,
+  note: string,
+) {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session) throw new Error('Нет сессии')
+
+  const payload: Record<string, any> = {
+    user_id: session.user.id,
+    date: dateISO,
+    press_time: pressTime.toISOString(),
+    overtime_minutes: Math.max(0, Math.round(overtimeMinutes)),
+    note: note ? note : null,
+  }
+
+  const { data, error } = await supabase
+    .from('work_logs')
+    .upsert(payload, { onConflict: 'user_id,date' })
+    .select()
+
+  if (error) throw error
+  return data?.[0] ?? null
+}
+
 export async function recordWorkSession(endOfDayHour: number = 18, endOfDayMinute: number = 0, note: string = '') {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) throw new Error('Не авторизован. Сначала войдите через экран логина.')

@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { getSettings, getPeriodOvertime, updateSettings, getWorkLogs, getWorkLogByDate, deleteWorkLog, updateNote, recordWorkSession, updateWorkLog } from '@/utils/db'
+import { getSettings, getPeriodOvertime, updateSettings, getWorkLogs, getWorkLogByDate, deleteWorkLog, updateNote, recordWorkSession, updateWorkLog, upsertWorkLogForDate } from '@/utils/db'
 import { buildReportCsv, reportFileName } from '@/utils/export'
 
 import { supabase } from '@/supabaseClient'
@@ -151,6 +151,135 @@ const runLevelUpFx = async (daysAfter: number) => {
   levelUpTimer = window.setTimeout(() => { levelUpFlash.value = false }, ms(900))
   window.setTimeout(() => { levelUpBadge.value = '' }, ms(1600))
 }
+
+
+// ── Ручная запись задним числом ────────────────────────
+const manualOpen = ref(false)
+const manualDate = ref('')
+const manualTime = ref('18:00')
+const manualNote = ref('')
+const manualNoOvertime = ref(false)
+const manualSaving = ref(false)
+const manualError = ref('')
+
+const isoOf = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+const yesterdayIso = () => {
+  const d = new Date()
+  d.setDate(d.getDate() - 1)
+  return isoOf(d)
+}
+
+const manualExisting = computed(() =>
+  workLogs.value.find((l: any) => l.date === manualDate.value) ?? null,
+)
+
+const manualOvertimeMinutes = computed(() => {
+  if (manualNoOvertime.value) return 0
+  const [h, m] = manualTime.value.split(':').map(Number)
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0
+  const leave = h * 60 + m
+  const shiftEnd = (Number(overtimeHours.value) || 0) * 60 + (Number(overtimeMinutes.value) || 0)
+  return Math.max(0, leave - shiftEnd)
+})
+
+const manualPreview = computed(() => {
+  const mins = manualOvertimeMinutes.value
+  if (mins === 0) return 'без переработки'
+  return `${Math.floor(mins / 60)} ч ${String(mins % 60).padStart(2, '0')} м`
+})
+
+const openManual = (dateISO?: string) => {
+  manualError.value = ''
+  manualNote.value = ''
+  manualNoOvertime.value = false
+  manualTime.value = `${String(overtimeHours.value).padStart(2, '0')}:${String(overtimeMinutes.value).padStart(2, '0')}`
+  manualDate.value = dateISO || yesterdayIso()
+  manualOpen.value = true
+}
+
+const closeManual = () => {
+  manualOpen.value = false
+  manualError.value = ''
+}
+
+const saveManual = async () => {
+  if (manualSaving.value) return
+  manualError.value = ''
+
+  if (!manualDate.value) {
+    manualError.value = 'Укажите дату'
+    return
+  }
+  if (manualDate.value > isoOf(new Date())) {
+    manualError.value = 'Дата не может быть в будущем'
+    return
+  }
+  if (periodStart.value && manualDate.value < periodStart.value) {
+    manualError.value = 'Дата раньше начала выбранного периода'
+    return
+  }
+  if (periodEnd.value && manualDate.value > periodEnd.value) {
+    manualError.value = 'Дата позже конца выбранного периода'
+    return
+  }
+
+  try {
+    manualSaving.value = true
+    const time = manualNoOvertime.value ? `${String(overtimeHours.value).padStart(2, '0')}:${String(overtimeMinutes.value).padStart(2, '0')}` : manualTime.value
+    const press = new Date(`${manualDate.value}T${time}:00`)
+
+    await upsertWorkLogForDate(manualDate.value, press, manualOvertimeMinutes.value, manualNote.value)
+    closeManual()
+
+    await loadPeriodOvertime()
+    await loadWorkLogs()
+
+    showToast(
+      manualOvertimeMinutes.value > 0
+        ? `Записано за ${formatDateDisplay(manualDate.value)}: ${manualPreview.value}`
+        : `Записано за ${formatDateDisplay(manualDate.value)}: без переработки`,
+    )
+  } catch (e: any) {
+    manualError.value = e?.message || 'Не удалось сохранить запись'
+  } finally {
+    manualSaving.value = false
+  }
+}
+
+// ── Пропущенные дни за последнюю неделю ────────────────
+// показ плашки включается в настройках, по умолчанию выключен
+const missedOn = ref(localStorage.getItem('nntime_missed') === 'on')
+
+const missedDates = computed(() => {
+  if (!missedOn.value) return []
+  // если записей нет вообще — не пристаём: новый аккаунт или чистый период
+  if (workLogs.value.length === 0) return []
+
+  const today = isoOf(new Date())
+  const out: string[] = []
+  const have = new Set(workLogs.value.map((l: any) => l.date))
+
+  for (let i = 1; i <= 5; i += 1) {
+    const d = new Date()
+    d.setDate(d.getDate() - i)
+    const iso = isoOf(d)
+    if (iso < (periodStart.value || '0000-01-01')) break
+    if (periodEnd.value && iso > periodEnd.value) continue
+    if (iso === today) continue
+    if (!have.has(iso)) out.push(iso)
+  }
+  return out
+})
+
+const missedLabel = computed(() => {
+  const first = missedDates.value[0]
+  if (!first) return ''
+  const rest = missedDates.value.length - 1
+  const base = `За ${formatDateDisplay(first)} записи нет`
+  return rest > 0 ? `${base} · ещё ${rest}` : base
+})
 
 const goSettings = () => router.push('/settings')
 const overtimeHours = ref(18)
@@ -846,14 +975,13 @@ const rowStyle = (minutes: number) => {
 const changesOpen = ref(false)
 const changelog = [
   {
-    version: 'v1.6.2',
-    date: '1 декабря 2026',
+    version: 'v1.6.3',
+    date: '2 декабря 2026',
     items: [
-      'Норма рабочего времени с шагом 0,2 часа (7,2 ч)',
-      'Вибрация при фиксации и при новом дне, тумблер в настройках',
-      'Подсказка, если окно печати не открылось',
-      'Проверка новой версии при запуске и раз в 5 минут',
-      'Печать запускается с небольшой задержкой — надёжнее на iOS',
+      'Запись задним числом: кнопка на главном и в отчёте',
+      'Форма: дата, время ухода, комментарий, «без переработки»',
+      'Предупреждение и перезапись, если за дату уже есть запись',
+      'Плашка о пропущенных днях, включается в настройках',
     ],
   },
   {
@@ -945,9 +1073,9 @@ const changelog = [
   },
 ]
 
-const version = 'v1.6.2'
+const version = 'v1.6.3'
 // дата выпуска версии — меняется вручную при выпуске, а не каждый день
-const releaseDate = '1 декабря 2026'
+const releaseDate = '2 декабря 2026'
 const brandIcon = `${import.meta.env.BASE_URL}icon.svg`
 
 const error = ref('')
@@ -1484,6 +1612,12 @@ onMounted(async () => {
       </button>
     </section>
 
+    <!-- Пропущенный день -->
+    <button v-if="missedLabel" class="missed-banner" @click="openManual(missedDates[0])" title="Внести запись задним числом">
+      <span class="missed-text">{{ missedLabel }}</span>
+      <span class="missed-action">Добавить</span>
+    </button>
+
     <!-- Overtime total block -->
     <section class="overtime-block" :class="{ 'level-up-flash': levelUpFlash }">
       <div class="overtime-title">
@@ -1550,6 +1684,14 @@ onMounted(async () => {
         </svg>
         <span>Вывести отчёт за выбранный период</span>
       </button>
+
+      <button class="add-day-btn" @click="openManual()" title="Внести запись за прошедший день, если забыли зафиксировать">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
+          <line x1="12" y1="5" x2="12" y2="19"/>
+          <line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        <span>Добавить запись за прошедший день</span>
+      </button>
     </div>
 
     <!-- Version & Changes footer -->
@@ -1562,6 +1704,53 @@ onMounted(async () => {
           <line x1="12" y1="8" x2="12" y2="8"/>
         </svg>
       </button>
+    </div>
+
+    <!-- Ручная запись задним числом -->
+    <div v-if="manualOpen" class="changes-modal" @click.self="closeManual">
+      <div class="changes-modal-content manual-card">
+        <div class="changes-modal-header">
+          <h3>Добавить запись</h3>
+          <button class="close-btn" @click="closeManual" title="Закрыть">✕</button>
+        </div>
+
+        <div class="manual-field">
+          <span class="manual-label">Дата</span>
+          <input type="date" v-model="manualDate" :max="periodEnd" class="manual-input" title="Дата, за которую вносится запись" />
+        </div>
+
+        <div class="manual-field">
+          <span class="manual-label">Время ухода с работы</span>
+          <input type="time" v-model="manualTime" :disabled="manualNoOvertime" class="manual-input" title="Во сколько ушли с работы" />
+        </div>
+
+        <label class="manual-check">
+          <input type="checkbox" v-model="manualNoOvertime" />
+          <span>Ушёл по графику, без переработки</span>
+        </label>
+
+        <div class="manual-field">
+          <span class="manual-label">Комментарий</span>
+          <input type="text" v-model="manualNote" maxlength="200" placeholder="необязательно" class="manual-input" title="Комментарий к записи" />
+        </div>
+
+        <div class="manual-preview">
+          Сверхнорма: <b>{{ manualPreview }}</b>
+        </div>
+
+        <div v-if="manualExisting" class="manual-warn">
+          За эту дату уже есть запись — {{ manualExisting.overtime_minutes }} мин. Сохранение перезапишет её.
+        </div>
+
+        <div v-if="manualError" class="error-box">{{ manualError }}</div>
+
+        <div class="manual-actions">
+          <button class="save-btn" :disabled="manualSaving" @click="saveManual" title="Сохранить запись в базу">
+            {{ manualSaving ? 'Сохраняю…' : (manualExisting ? 'Перезаписать' : 'Сохранить') }}
+          </button>
+          <button class="close-action-btn" @click="closeManual" title="Отменить">Отмена</button>
+        </div>
+      </div>
     </div>
 
     <!-- Печать недоступна на устройстве -->
@@ -1785,6 +1974,7 @@ onMounted(async () => {
           </table>
         </div>
         <div class="report-footer">
+          <button class="add-action-btn" @click="openManual()" title="Внести запись за прошедший день">Добавить за день</button>
           <button class="print-action-btn" @click="printModal()" title="Напечатать отчёт или сохранить в PDF через диалог печати">Печать</button>
           <button
             class="export-action-btn"
@@ -2271,6 +2461,132 @@ onMounted(async () => {
   .level-up-big { animation: none; }
 }
 
+
+
+/* плашка о пропущенном дне */
+.missed-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.missed-text { flex: 1; }
+
+.missed-action {
+  flex: none;
+  border-radius: 8px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 5px 11px;
+}
+
+/* ручная запись задним числом */
+.manual-card {
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.manual-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.manual-label {
+  font-size: 12px;
+  color: #8b93a1;
+  font-weight: 600;
+}
+
+.manual-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #dfe4ee;
+  border-radius: 10px;
+  font-size: 15px;
+  color: #1a1d21;
+  background: #fff;
+}
+
+.manual-input:disabled {
+  background: #f4f6fa;
+  color: #9aa2b1;
+}
+
+.manual-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  color: #3f4754;
+  cursor: pointer;
+}
+
+.manual-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: #2563eb;
+}
+
+.manual-preview {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 14px;
+}
+
+.manual-preview b {
+  font-weight: 800;
+}
+
+.manual-warn {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.manual-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.manual-actions .save-btn {
+  flex: 1;
+}
+
+.report-footer .add-action-btn {
+  flex: 1 0 100%;
+  order: -1;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
 
 /* баннер новой версии */
 .update-banner {
@@ -2803,6 +3119,29 @@ onMounted(async () => {
 .results-block {
   text-align: center;
   margin-bottom: 12px;
+}
+
+
+.add-day-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 9px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed #c7d2fe;
+  background: #f8faff;
+  color: #4338ca;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.add-day-btn:hover {
+  background: #eef2ff;
+  border-color: #a5b4fc;
 }
 
 .report-btn {
