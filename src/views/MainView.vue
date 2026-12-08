@@ -2498,6 +2498,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 2px 18px 18px;
 }
 
 .manual-field {
